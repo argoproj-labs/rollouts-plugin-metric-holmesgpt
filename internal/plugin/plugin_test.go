@@ -106,10 +106,37 @@ func TestRun_CreatesHealthCheck(t *testing.T) {
 	obj, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace(namespace).Get(context.Background(), name, metav1.GetOptions{})
 	require.NoError(t, err)
 	query, _, _ := unstructured.NestedString(obj.Object, "spec", "query")
-	assert.Equal(t, "is the app healthy?", query)
+	assert.Contains(t, query, "is the app healthy?")
 	timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout")
 	assert.Equal(t, int64(45), timeout)
 	assert.Equal(t, string(run.UID), obj.GetLabels()[AnalysisRunUIDLabelKey])
+}
+
+func TestRun_InjectsRolloutContext(t *testing.T) {
+	isController := true
+	run := testRun("my-rollout-abc123-2-0", "default", types.UID("uid-1"))
+	run.OwnerReferences = []metav1.OwnerReference{
+		{Kind: "Rollout", Name: "my-rollout", Controller: &isController},
+	}
+	run.Labels = map[string]string{
+		v1alpha1.RolloutTypeLabel:            v1alpha1.RolloutTypeStepLabel,
+		v1alpha1.RolloutCanaryStepIndexLabel: "2",
+		v1alpha1.DefaultRolloutUniqueLabelKey: "abc123",
+	}
+	metric := testMetric(t, "holmesgpt-check", `{"query":"Is it healthy?"}`)
+
+	p := newTestPlugin(t)
+	measurement := p.Run(run, metric)
+	require.Equal(t, v1alpha1.AnalysisPhaseRunning, measurement.Phase)
+
+	name := measurement.Metadata[HealthCheckNameKey]
+	obj, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace("default").Get(context.Background(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	query, _, _ := unstructured.NestedString(obj.Object, "spec", "query")
+	assert.Contains(t, query, "my-rollout")
+	assert.Contains(t, query, "canary analysis step #2")
+	assert.Contains(t, query, "abc123")
+	assert.Contains(t, query, "Is it healthy?")
 }
 
 func TestRun_MissingQuery(t *testing.T) {
