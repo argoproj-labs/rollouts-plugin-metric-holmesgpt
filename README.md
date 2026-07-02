@@ -14,7 +14,14 @@ same way any other out-of-tree metric plugin is.
 
 1. `Run()` creates a `HealthCheck` custom resource
    (`holmesgpt.dev/v1alpha1`) per measurement, with `spec.query` set from
-   your `AnalysisTemplate`.
+   your `AnalysisTemplate`'s `query`, automatically prefixed with a context
+   block describing the Rollout name, namespace, and analysis phase (canary
+   step index, background/pre-promotion/post-promotion, and the new/canary
+   ReplicaSet's `rollouts-pod-template-hash`). This is derived entirely from
+   the `AnalysisRun`'s own owner reference and labels — the same ones
+   argo-rollouts always sets when it creates an AnalysisRun for a Rollout —
+   so no `AnalysisTemplate` args are required to identify the rollout; your
+   `query` only needs to state the actual question.
 2. `Resume()` polls the HealthCheck's `.status.phase`/`.status.result` every
    `pollIntervalSeconds` (default 5s) until it reaches `Completed` or
    `Failed`, or exceeds its configured timeout.

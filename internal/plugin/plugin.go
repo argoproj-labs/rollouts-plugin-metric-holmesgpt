@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -56,6 +57,7 @@ const (
 )
 
 var analysisRunGVK = v1alpha1.SchemeGroupVersion.WithKind("AnalysisRun")
+var rolloutGVK = v1alpha1.SchemeGroupVersion.WithKind("Rollout")
 
 var _ rpc.MetricProviderPlugin = &RpcPlugin{}
 
@@ -111,6 +113,7 @@ func (p *RpcPlugin) Run(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric) v1alp
 	if err != nil {
 		return metricutil.MarkMeasurementError(measurement, err)
 	}
+	cfg.Query = rolloutAnalysisContext(run) + cfg.Query
 
 	namespace := cfg.Namespace
 	if namespace == "" {
@@ -303,6 +306,45 @@ func parseConfig(metric v1alpha1.Metric) (healthcheck.Config, error) {
 		return cfg, errors.New("query is required")
 	}
 	return cfg, nil
+}
+
+// rolloutAnalysisContext returns a natural-language preamble describing which
+// Rollout and analysis phase this HealthCheck is running for, so the query
+// doesn't have to spell it out (and can't get it wrong or stale). It's built
+// entirely from the AnalysisRun's own owner reference and labels -- the same
+// ones the argo-rollouts controller always sets when it creates an
+// AnalysisRun for a Rollout (see argo-rollouts' rollout/analysis.go
+// newAnalysisRunFromRollout and utils/analysis/factory.go
+// BackgroundLabels/StepLabels) -- so no AnalysisTemplate args are required.
+func rolloutAnalysisContext(run *v1alpha1.AnalysisRun) string {
+	rolloutName := run.Name
+	if owner := metav1.GetControllerOf(run); owner != nil && owner.Kind == rolloutGVK.Kind {
+		rolloutName = owner.Name
+	}
+
+	phase := "an analysis run"
+	switch run.Labels[v1alpha1.RolloutTypeLabel] {
+	case v1alpha1.RolloutTypeStepLabel:
+		phase = "a canary analysis step"
+		if idx := run.Labels[v1alpha1.RolloutCanaryStepIndexLabel]; idx != "" {
+			phase = fmt.Sprintf("canary analysis step #%s", idx)
+		}
+	case v1alpha1.RolloutTypeBackgroundRunLabel:
+		phase = "a background analysis running continuously alongside the rollout"
+	case v1alpha1.RolloutTypePrePromotionLabel:
+		phase = "a pre-promotion analysis, before traffic is cut over to the new version"
+	case v1alpha1.RolloutTypePostPromotionLabel:
+		phase = "a post-promotion analysis, after traffic has been cut over to the new version"
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are running as an automated Argo Rollouts analysis check (%s).\n", phase)
+	fmt.Fprintf(&b, "Rollout: %s (namespace: %s)\n", rolloutName, run.Namespace)
+	if hash := run.Labels[v1alpha1.DefaultRolloutUniqueLabelKey]; hash != "" {
+		fmt.Fprintf(&b, "New/canary ReplicaSet pod-template-hash label (%s): %s\n", v1alpha1.DefaultRolloutUniqueLabelKey, hash)
+	}
+	fmt.Fprintf(&b, "AnalysisRun: %s\n\n", run.Name)
+	return b.String()
 }
 
 func getHealthCheckNamespacedName(measurement v1alpha1.Measurement, defaultNamespace string) (name, namespace string, err error) {
