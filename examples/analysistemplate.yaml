@@ -1,0 +1,20 @@
+# Gates a rollout step on a HolmesGPT HealthCheck. No successCondition or
+# failureCondition is needed: like the built-in Job provider, this plugin
+# sets the measurement's AnalysisPhase directly from the HealthCheck's
+# status.result (pass -> Successful, fail -> Failed, error -> Error).
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: holmesgpt-health-gate
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: holmesgpt-check
+      provider:
+        plugin:
+          strelok89/argorollout-holmesgpt-healthcheck:
+            query: "Is the {{args.service-name}} deployment healthy after this rollout? Check pod status, restarts, and error logs from the last 10 minutes."
+            timeout: 60
+            mode: monitor
+            pollIntervalSeconds: 5

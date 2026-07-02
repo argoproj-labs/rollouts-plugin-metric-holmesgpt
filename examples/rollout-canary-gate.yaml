@@ -1,0 +1,35 @@
+# Canary step that pauses the rollout until the HolmesGPT HealthCheck
+# reports pass/fail. Adjust the setWeight steps to your own rollout strategy;
+# the analysis step is the part that gates on this plugin.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: example-rollout
+spec:
+  replicas: 5
+  strategy:
+    canary:
+      steps:
+        - setWeight: 20
+        - analysis:
+            templates:
+              - templateName: holmesgpt-health-gate
+            args:
+              - name: service-name
+                value: example-rollout
+        - setWeight: 50
+        - pause: { duration: 30s }
+        - setWeight: 100
+  selector:
+    matchLabels:
+      app: example-rollout
+  template:
+    metadata:
+      labels:
+        app: example-rollout
+    spec:
+      containers:
+        - name: example-rollout
+          image: example/example-rollout:latest
+          ports:
+            - containerPort: 8080

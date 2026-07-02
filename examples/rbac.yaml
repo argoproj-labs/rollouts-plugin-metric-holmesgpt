@@ -1,0 +1,27 @@
+# Grants the argo-rollouts controller's ServiceAccount access to the
+# HolmesGPT HealthCheck CRD so this plugin can create/poll/delete HealthChecks.
+# Adjust metadata.namespace to wherever your AnalysisRuns/HealthChecks live,
+# or switch to a ClusterRole + ClusterRoleBinding if they span namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argo-rollouts-holmesgpt-healthcheck
+  namespace: default
+rules:
+  - apiGroups: ["holmesgpt.dev"]
+    resources: ["healthchecks"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argo-rollouts-holmesgpt-healthcheck
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argo-rollouts-holmesgpt-healthcheck
+subjects:
+  - kind: ServiceAccount
+    name: argo-rollouts
+    namespace: argo-rollouts
