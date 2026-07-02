@@ -1,0 +1,17 @@
+# Registers this plugin with the argo-rollouts controller. Merge this key
+# into the existing argo-rollouts-config configmap (namespace: argo-rollouts)
+# -- do not replace the whole configmap if it already has other content.
+#
+# "location" assumes the binary was copied onto a shared volume at
+# /plugins/holmesgpt-metric-plugin by an init container built from this
+# repo's Dockerfile (see README.md "Installing" section). Swap it for an
+# https:// URL if you publish the binary as a release asset instead.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argo-rollouts-config
+  namespace: argo-rollouts
+data:
+  metricProviderPlugins: |-
+    - name: "strelok89/argorollout-holmesgpt-healthcheck"
+      location: "file://./holmesgpt-metric-plugin"

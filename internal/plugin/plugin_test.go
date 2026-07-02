@@ -1,0 +1,232 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	log "github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/argoproj/argo-rollouts/pkg/apis/rollouts/v1alpha1"
+
+	"github.com/strelok89/argo-rollout-canary-gate-AI-agent/internal/healthcheck"
+)
+
+func newTestPlugin(t *testing.T, objs ...runtime.Object) *RpcPlugin {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		scheme,
+		map[schema.GroupVersionResource]string{healthcheck.GroupVersionResource: "HealthCheckList"},
+		objs...,
+	)
+	return &RpcPlugin{
+		LogCtx:        *log.WithField("test", true),
+		dynamicClient: client,
+	}
+}
+
+func testRun(name, namespace string, uid types.UID) *v1alpha1.AnalysisRun {
+	return &v1alpha1.AnalysisRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			UID:       uid,
+		},
+	}
+}
+
+func testMetric(t *testing.T, metricName string, config string) v1alpha1.Metric {
+	t.Helper()
+	return v1alpha1.Metric{
+		Name: metricName,
+		Provider: v1alpha1.MetricProvider{
+			Plugin: map[string]json.RawMessage{
+				ProviderType: json.RawMessage(config),
+			},
+		},
+	}
+}
+
+func newHealthCheckObject(name, namespace string, uid types.UID, phase, result string, createdAt time.Time) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "holmesgpt.dev/v1alpha1",
+			"kind":       "HealthCheck",
+			"metadata": map[string]interface{}{
+				"name":              name,
+				"namespace":         namespace,
+				"creationTimestamp": createdAt.UTC().Format(time.RFC3339),
+				"labels": map[string]interface{}{
+					AnalysisRunUIDLabelKey: string(uid),
+				},
+			},
+			"spec": map[string]interface{}{
+				"query": "is it healthy",
+			},
+		},
+	}
+	status := map[string]interface{}{}
+	if phase != "" {
+		status["phase"] = phase
+	}
+	if result != "" {
+		status["result"] = result
+	}
+	if len(status) > 0 {
+		_ = unstructured.SetNestedMap(obj.Object, status, "status")
+	}
+	return obj
+}
+
+func TestRun_CreatesHealthCheck(t *testing.T) {
+	p := newTestPlugin(t)
+	run := testRun("my-run", "default", types.UID("uid-1"))
+	metric := testMetric(t, "holmesgpt-check", `{"query":"is the app healthy?","timeout":45,"mode":"monitor"}`)
+
+	measurement := p.Run(run, metric)
+
+	require.Equal(t, v1alpha1.AnalysisPhaseRunning, measurement.Phase)
+	require.NotNil(t, measurement.StartedAt)
+	require.NotNil(t, measurement.ResumeAt)
+	name := measurement.Metadata[HealthCheckNameKey]
+	namespace := measurement.Metadata[HealthCheckNamespaceKey]
+	require.NotEmpty(t, name)
+	assert.Equal(t, "default", namespace)
+
+	obj, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace(namespace).Get(context.Background(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	query, _, _ := unstructured.NestedString(obj.Object, "spec", "query")
+	assert.Equal(t, "is the app healthy?", query)
+	timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout")
+	assert.Equal(t, int64(45), timeout)
+	assert.Equal(t, string(run.UID), obj.GetLabels()[AnalysisRunUIDLabelKey])
+}
+
+func TestRun_MissingQuery(t *testing.T) {
+	p := newTestPlugin(t)
+	run := testRun("my-run", "default", types.UID("uid-1"))
+	metric := testMetric(t, "holmesgpt-check", `{}`)
+
+	measurement := p.Run(run, metric)
+
+	assert.Equal(t, v1alpha1.AnalysisPhaseError, measurement.Phase)
+}
+
+func TestRun_AlreadyExistsSameOwner(t *testing.T) {
+	run := testRun("my-run", "default", types.UID("uid-1"))
+	metric := testMetric(t, "holmesgpt-check", `{"query":"is it healthy?"}`)
+	existingName := newHealthCheckName(run, metric)
+	existing := newHealthCheckObject(existingName, "default", run.UID, "", "", time.Now())
+
+	p := newTestPlugin(t, existing)
+	measurement := p.Run(run, metric)
+
+	require.Equal(t, v1alpha1.AnalysisPhaseRunning, measurement.Phase)
+	assert.Equal(t, existingName, measurement.Metadata[HealthCheckNameKey])
+}
+
+func TestResume_PhaseMapping(t *testing.T) {
+	tests := []struct {
+		name          string
+		phase, result string
+		expectedPhase v1alpha1.AnalysisPhase
+	}{
+		{"completed pass", "Completed", "pass", v1alpha1.AnalysisPhaseSuccessful},
+		{"completed fail", "Completed", "fail", v1alpha1.AnalysisPhaseFailed},
+		{"completed error result", "Completed", "error", v1alpha1.AnalysisPhaseError},
+		{"operator failed", "Failed", "", v1alpha1.AnalysisPhaseError},
+		{"still pending", "Pending", "", v1alpha1.AnalysisPhaseRunning},
+		{"still running", "Running", "", v1alpha1.AnalysisPhaseRunning},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := testRun("my-run", "default", types.UID("uid-1"))
+			metric := testMetric(t, "holmesgpt-check", `{"query":"is it healthy?","pollIntervalSeconds":5,"timeout":60}`)
+			obj := newHealthCheckObject("hc-1", "default", run.UID, tt.phase, tt.result, time.Now())
+			p := newTestPlugin(t, obj)
+
+			startedAt := metav1.Now()
+			measurement := v1alpha1.Measurement{
+				Phase:     v1alpha1.AnalysisPhaseRunning,
+				StartedAt: &startedAt,
+				Metadata: map[string]string{
+					HealthCheckNameKey:      "hc-1",
+					HealthCheckNamespaceKey: "default",
+				},
+			}
+
+			result := p.Resume(run, metric, measurement)
+			assert.Equal(t, tt.expectedPhase, result.Phase)
+			if result.Phase.Completed() {
+				assert.NotNil(t, result.FinishedAt)
+			} else {
+				assert.NotNil(t, result.ResumeAt)
+			}
+		})
+	}
+}
+
+func TestResume_TimeoutSafetyValve(t *testing.T) {
+	run := testRun("my-run", "default", types.UID("uid-1"))
+	metric := testMetric(t, "holmesgpt-check", `{"query":"is it healthy?","timeout":10}`)
+	obj := newHealthCheckObject("hc-1", "default", run.UID, "Running", "", time.Now())
+	p := newTestPlugin(t, obj)
+
+	longAgo := metav1.NewTime(time.Now().Add(-5 * time.Minute))
+	measurement := v1alpha1.Measurement{
+		Phase:     v1alpha1.AnalysisPhaseRunning,
+		StartedAt: &longAgo,
+		Metadata: map[string]string{
+			HealthCheckNameKey:      "hc-1",
+			HealthCheckNamespaceKey: "default",
+		},
+	}
+
+	result := p.Resume(run, metric, measurement)
+	assert.Equal(t, v1alpha1.AnalysisPhaseError, result.Phase)
+	assert.NotNil(t, result.FinishedAt)
+}
+
+func TestGarbageCollect_RespectsLimit(t *testing.T) {
+	run := testRun("my-run", "default", types.UID("uid-1"))
+	metric := testMetric(t, "holmesgpt-check", `{"query":"is it healthy?"}`)
+
+	base := time.Now().Add(-1 * time.Hour)
+	objs := []runtime.Object{
+		newHealthCheckObject("hc-1", "default", run.UID, "Completed", "pass", base),
+		newHealthCheckObject("hc-2", "default", run.UID, "Completed", "pass", base.Add(1*time.Minute)),
+		newHealthCheckObject("hc-3", "default", run.UID, "Completed", "pass", base.Add(2*time.Minute)),
+	}
+	p := newTestPlugin(t, objs...)
+
+	rpcErr := p.GarbageCollect(run, metric, 1)
+	require.False(t, rpcErr.HasError())
+
+	list, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace("default").List(context.Background(), metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "hc-3", list.Items[0].GetName())
+}
+
+func TestNewHealthCheckName_TruncatesToDNSLimit(t *testing.T) {
+	run := testRun("my-run", "default", types.UID("11111111-1111-1111-1111-111111111111"))
+	longMetricName := ""
+	for i := 0; i < 100; i++ {
+		longMetricName += "a"
+	}
+	metric := v1alpha1.Metric{Name: longMetricName}
+
+	name := newHealthCheckName(run, metric)
+	assert.LessOrEqual(t, len(name), 63)
+}
