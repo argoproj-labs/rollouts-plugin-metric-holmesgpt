@@ -14,9 +14,6 @@ spec:
         - analysis:
             templates:
               - templateName: holmesgpt-health-gate
-            args:
-              - name: service-name
-                value: example-rollout
         - setWeight: 50
         - pause: { duration: 30s }
         - setWeight: 100

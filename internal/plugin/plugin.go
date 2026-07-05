@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -113,7 +114,7 @@ func (p *RpcPlugin) Run(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric) v1alp
 	if err != nil {
 		return metricutil.MarkMeasurementError(measurement, err)
 	}
-	cfg.Query = rolloutAnalysisContext(run) + cfg.Query
+	cfg.Query = rolloutAnalysisContext(run, metric) + cfg.Query
 
 	namespace := cfg.Namespace
 	if namespace == "" {
@@ -316,7 +317,7 @@ func parseConfig(metric v1alpha1.Metric) (healthcheck.Config, error) {
 // AnalysisRun for a Rollout (see argo-rollouts' rollout/analysis.go
 // newAnalysisRunFromRollout and utils/analysis/factory.go
 // BackgroundLabels/StepLabels) -- so no AnalysisTemplate args are required.
-func rolloutAnalysisContext(run *v1alpha1.AnalysisRun) string {
+func rolloutAnalysisContext(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric) string {
 	rolloutName := run.Name
 	if owner := metav1.GetControllerOf(run); owner != nil && owner.Kind == rolloutGVK.Kind {
 		rolloutName = owner.Name
@@ -339,12 +340,95 @@ func rolloutAnalysisContext(run *v1alpha1.AnalysisRun) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are running as an automated Argo Rollouts analysis check (%s).\n", phase)
-	fmt.Fprintf(&b, "Rollout: %s (namespace: %s)\n", rolloutName, run.Namespace)
-	if hash := run.Labels[v1alpha1.DefaultRolloutUniqueLabelKey]; hash != "" {
-		fmt.Fprintf(&b, "New/canary ReplicaSet pod-template-hash label (%s): %s\n", v1alpha1.DefaultRolloutUniqueLabelKey, hash)
+	if isDryRunMetric(run, metric.Name) {
+		b.WriteString("This is a dry-run check: your verdict is recorded but does NOT gate the rollout.\n")
+	} else {
+		b.WriteString("Your pass/fail verdict gates this rollout: a fail may trigger an automatic rollback, so be decisive but do not fail on transient startup noise (a pod still warming up, a one-off restart).\n")
 	}
-	fmt.Fprintf(&b, "AnalysisRun: %s\n\n", run.Name)
+	b.WriteString("\n")
+
+	fmt.Fprintf(&b, "Rollout: %s (namespace: %s)", rolloutName, run.Namespace)
+	if rev := run.Annotations[revisionAnnotationKey]; rev != "" {
+		fmt.Fprintf(&b, ", revision %s", rev)
+	}
+	b.WriteString(".\n")
+
+	if !run.CreationTimestamp.IsZero() {
+		fmt.Fprintf(&b, "Analysis started at %s; focus your investigation on logs, events, and metrics since then.\n",
+			run.CreationTimestamp.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(&b, "This is check attempt %d.\n", healthCheckIDSuffix(run, metric.Name))
+
+	// Exact kubectl label selectors for the new (canary) vs old (stable) pods,
+	// so the check can find them deterministically instead of guessing. The app
+	// selector comes from the Rollout's spec.selector.matchLabels, which the
+	// controller copies onto the AnalysisRun's labels.
+	sel := appPodSelector(run)
+	if hash := run.Labels[v1alpha1.DefaultRolloutUniqueLabelKey]; hash != "" {
+		hashKey := v1alpha1.DefaultRolloutUniqueLabelKey
+		b.WriteString("\nPod label selectors (use with `kubectl get pods -l`):\n")
+		fmt.Fprintf(&b, "- New/canary pods: %s\n", joinSelector(sel, fmt.Sprintf("%s=%s", hashKey, hash)))
+		fmt.Fprintf(&b, "- Old/stable pods: %s\n", joinSelector(sel, fmt.Sprintf("%s!=%s", hashKey, hash)))
+	} else if sel != "" {
+		fmt.Fprintf(&b, "\nApp pod label selector (use with `kubectl get pods -l`): %s\n", sel)
+	}
+
+	fmt.Fprintf(&b, "\nAnalysisRun: %s\n\n", run.Name)
 	return b.String()
+}
+
+// revisionAnnotationKey is argo-rollouts' revision annotation
+// (utils/annotations.RevisionAnnotation). Hardcoded to avoid importing that
+// package for a single stable, public constant.
+const revisionAnnotationKey = "rollout.argoproj.io/revision"
+
+// rolloutInternalLabelKeys are the labels the argo-rollouts controller stamps
+// onto every AnalysisRun it creates. Everything else on run.Labels is copied
+// from the Rollout's spec.selector.matchLabels (the app's pod selector).
+var rolloutInternalLabelKeys = map[string]bool{
+	v1alpha1.DefaultRolloutUniqueLabelKey: true, // rollouts-pod-template-hash
+	v1alpha1.RolloutTypeLabel:             true, // rollout-type
+	v1alpha1.RolloutCanaryStepIndexLabel:  true, // step-index
+	v1alpha1.LabelKeyControllerInstanceID: true, // argo-rollouts.argoproj.io/controller-instance-id
+}
+
+// appPodSelector returns the app's pod label selector in `k=v,k=v` form
+// (sorted for deterministic output), built from the AnalysisRun labels minus
+// the rollouts-internal bookkeeping labels.
+func appPodSelector(run *v1alpha1.AnalysisRun) string {
+	keys := make([]string, 0, len(run.Labels))
+	for k := range run.Labels {
+		if !rolloutInternalLabelKeys[k] {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%s", k, run.Labels[k]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// joinSelector appends a clause to a base selector, handling an empty base.
+func joinSelector(base, clause string) string {
+	if base == "" {
+		return clause
+	}
+	return base + "," + clause
+}
+
+// isDryRunMetric reports whether this metric is configured as dry-run on the
+// AnalysisRun (so its result does not gate the rollout). Mirrors argo-rollouts'
+// regex matching of spec.dryRun[].metricName against the metric name
+// (utils/analysis/helpers.go GetDryRunMetrics).
+func isDryRunMetric(run *v1alpha1.AnalysisRun, metricName string) bool {
+	for _, dr := range run.Spec.DryRun {
+		if matched, _ := regexp.MatchString(dr.MetricName, metricName); matched {
+			return true
+		}
+	}
+	return false
 }
 
 func getHealthCheckNamespacedName(measurement v1alpha1.Measurement, defaultNamespace string) (name, namespace string, err error) {

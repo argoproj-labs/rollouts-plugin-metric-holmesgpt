@@ -118,10 +118,17 @@ func TestRun_InjectsRolloutContext(t *testing.T) {
 	run.OwnerReferences = []metav1.OwnerReference{
 		{Kind: "Rollout", Name: "my-rollout", Controller: &isController},
 	}
+	run.CreationTimestamp = metav1.NewTime(time.Date(2026, 7, 5, 12, 0, 0, 0, time.UTC))
+	run.Annotations = map[string]string{revisionAnnotationKey: "7"}
 	run.Labels = map[string]string{
-		v1alpha1.RolloutTypeLabel:            v1alpha1.RolloutTypeStepLabel,
-		v1alpha1.RolloutCanaryStepIndexLabel: "2",
+		// rollouts-internal labels (should be excluded from the app selector)
+		v1alpha1.RolloutTypeLabel:             v1alpha1.RolloutTypeStepLabel,
+		v1alpha1.RolloutCanaryStepIndexLabel:  "2",
 		v1alpha1.DefaultRolloutUniqueLabelKey: "abc123",
+		v1alpha1.LabelKeyControllerInstanceID: "controller-1",
+		// app selector labels (copied from the Rollout's spec.selector.matchLabels)
+		"app":  "events-system",
+		"tier": "backend",
 	}
 	metric := testMetric(t, "holmesgpt-check", `{"query":"Is it healthy?"}`)
 
@@ -135,8 +142,33 @@ func TestRun_InjectsRolloutContext(t *testing.T) {
 	query, _, _ := unstructured.NestedString(obj.Object, "spec", "query")
 	assert.Contains(t, query, "my-rollout")
 	assert.Contains(t, query, "canary analysis step #2")
-	assert.Contains(t, query, "abc123")
+	assert.Contains(t, query, "gates this rollout")
+	assert.Contains(t, query, "revision 7")
+	assert.Contains(t, query, "2026-07-05T12:00:00Z")
+	assert.Contains(t, query, "check attempt 1")
+	// deterministic, sorted app selector with internal labels excluded, plus hash clauses
+	assert.Contains(t, query, "New/canary pods: app=events-system,tier=backend,rollouts-pod-template-hash=abc123")
+	assert.Contains(t, query, "Old/stable pods: app=events-system,tier=backend,rollouts-pod-template-hash!=abc123")
+	assert.NotContains(t, query, "controller-instance-id")
+	assert.NotContains(t, query, "rollout-type=")
 	assert.Contains(t, query, "Is it healthy?")
+}
+
+func TestRun_DryRunContext(t *testing.T) {
+	run := testRun("my-run", "default", types.UID("uid-1"))
+	run.Spec.DryRun = []v1alpha1.DryRun{{MetricName: ".*"}}
+	metric := testMetric(t, "holmesgpt-check", `{"query":"Is it healthy?"}`)
+
+	p := newTestPlugin(t)
+	measurement := p.Run(run, metric)
+	require.Equal(t, v1alpha1.AnalysisPhaseRunning, measurement.Phase)
+
+	name := measurement.Metadata[HealthCheckNameKey]
+	obj, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace("default").Get(context.Background(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	query, _, _ := unstructured.NestedString(obj.Object, "spec", "query")
+	assert.Contains(t, query, "does NOT gate the rollout")
+	assert.NotContains(t, query, "may trigger an automatic rollback")
 }
 
 func TestRun_MissingQuery(t *testing.T) {
