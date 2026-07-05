@@ -41,7 +41,7 @@ const (
 )
 
 const (
-	DefaultTimeoutSeconds      = 30
+	DefaultTimeoutSeconds      = 300
 	DefaultMode                = "monitor"
 	DefaultPollIntervalSeconds = 5
 )

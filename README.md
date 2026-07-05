@@ -15,13 +15,23 @@ same way any other out-of-tree metric plugin is.
 1. `Run()` creates a `HealthCheck` custom resource
    (`holmesgpt.dev/v1alpha1`) per measurement, with `spec.query` set from
    your `AnalysisTemplate`'s `query`, automatically prefixed with a context
-   block describing the Rollout name, namespace, and analysis phase (canary
-   step index, background/pre-promotion/post-promotion, and the new/canary
-   ReplicaSet's `rollouts-pod-template-hash`). This is derived entirely from
-   the `AnalysisRun`'s own owner reference and labels — the same ones
-   argo-rollouts always sets when it creates an AnalysisRun for a Rollout —
-   so no `AnalysisTemplate` args are required to identify the rollout; your
-   `query` only needs to state the actual question.
+   block so Holmes doesn't have to guess. The prefix includes:
+     - the Rollout name, namespace, and revision;
+     - the analysis phase (canary step index,
+       background/pre-promotion/post-promotion);
+     - whether the check gates the rollout or is a dry-run;
+     - when the analysis started (so Holmes scopes to the rollout window);
+     - the check attempt number;
+     - **ready-to-use `kubectl` label selectors for the new/canary vs
+       old/stable pods** — the app's own selector plus the
+       `rollouts-pod-template-hash` clause, so Holmes can pull and compare
+       new vs old pod logs/events directly.
+
+   All of this is derived entirely from the `AnalysisRun`'s own owner
+   reference, labels, and annotations — the same ones argo-rollouts always
+   sets when it creates an AnalysisRun for a Rollout — so **no extra RBAC and
+   no `AnalysisTemplate` args are required**; your `query` only needs to state
+   the actual question.
 2. `Resume()` polls the HealthCheck's `.status.phase`/`.status.result` every
    `pollIntervalSeconds` (default 5s) until it reaches `Completed` or
    `Failed`, or exceeds its configured timeout.
@@ -109,7 +119,7 @@ Set under `spec.metrics[].provider.plugin["strelok89/argorollout-holmesgpt-healt
 |-----------------------|--------|-----------|----------------------------------------------------------------------|
 | `query`               | string | (required)| Natural language health question, passed to `HealthCheck.spec.query` |
 | `namespace`           | string | AnalysisRun's namespace | Namespace to create the HealthCheck in             |
-| `timeout`             | int    | `30`      | `HealthCheck.spec.timeout` (seconds); also drives the plugin's own stuck-check safety valve (`timeout + 30s`) |
+| `timeout`             | int    | `300`     | `HealthCheck.spec.timeout` (seconds, capped at 300 by the CRD); also drives the plugin's own stuck-check safety valve (`timeout + 30s`) |
 | `mode`                | string | `monitor` | `HealthCheck.spec.mode` (`alert` or `monitor`)                      |
 | `model`               | string | -         | Override LLM model for this check (`HealthCheck.spec.model`)        |
 | `destinations`        | list   | -         | Alert destinations, only used when `mode: alert`                    |
