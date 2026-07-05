@@ -151,6 +151,9 @@ func TestRun_InjectsRolloutContext(t *testing.T) {
 	assert.Contains(t, query, "Old/stable pods: app=events-system,tier=backend,rollouts-pod-template-hash!=abc123")
 	assert.NotContains(t, query, "controller-instance-id")
 	assert.NotContains(t, query, "rollout-type=")
+	// generic verdict calibration injected once, not expected in the query itself
+	assert.Contains(t, query, "do not spend tool calls re-discovering them")
+	assert.Contains(t, query, "materially worse than the stable version")
 	assert.Contains(t, query, "Is it healthy?")
 }
 
@@ -169,6 +172,8 @@ func TestRun_DryRunContext(t *testing.T) {
 	query, _, _ := unstructured.NestedString(obj.Object, "spec", "query")
 	assert.Contains(t, query, "does NOT gate the rollout")
 	assert.NotContains(t, query, "may trigger an automatic rollback")
+	// dry-run: the "materially worse / fail only then" calibration is omitted
+	assert.NotContains(t, query, "materially worse than the stable version")
 }
 
 func TestRun_MissingQuery(t *testing.T) {

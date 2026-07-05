@@ -340,10 +340,11 @@ func rolloutAnalysisContext(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric) s
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are running as an automated Argo Rollouts analysis check (%s).\n", phase)
-	if isDryRunMetric(run, metric.Name) {
+	dryRun := isDryRunMetric(run, metric.Name)
+	if dryRun {
 		b.WriteString("This is a dry-run check: your verdict is recorded but does NOT gate the rollout.\n")
 	} else {
-		b.WriteString("Your pass/fail verdict gates this rollout: a fail may trigger an automatic rollback, so be decisive but do not fail on transient startup noise (a pod still warming up, a one-off restart).\n")
+		b.WriteString("Your pass/fail verdict gates this rollout: a fail may trigger an automatic rollback.\n")
 	}
 	b.WriteString("\n")
 
@@ -374,6 +375,15 @@ func rolloutAnalysisContext(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric) s
 	}
 
 	fmt.Fprintf(&b, "\nAnalysisRun: %s\n\n", run.Name)
+
+	// Generic verdict calibration -- applies to every check, so it lives here
+	// rather than being copy-pasted into each AnalysisTemplate's query.
+	b.WriteString("Use the rollout details and pod selectors above directly; do not spend tool calls re-discovering them. ")
+	if !dryRun {
+		b.WriteString("Judge whether the new version is materially worse than the stable version and fail only then -- a pod still warming up or a single one-off restart is not a failure. ")
+	}
+	b.WriteString("End with a clear verdict (healthy or degraded) and the evidence behind it.\n\n")
+
 	return b.String()
 }
 

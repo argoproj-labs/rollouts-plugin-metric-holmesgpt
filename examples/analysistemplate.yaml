@@ -3,11 +3,13 @@
 # sets the measurement's AnalysisPhase directly from the HealthCheck's
 # status.result (pass -> Successful, fail -> Failed, error -> Error).
 #
-# No args are needed to identify the rollout: the plugin automatically
-# prepends the rollout name, namespace, and analysis phase (canary step
-# index, background/pre/post-promotion) to the query, derived from the
-# AnalysisRun's own owner reference and labels. The query below only needs
-# to state the actual question.
+# The plugin automatically prepends a context block to every query with the
+# rollout name, namespace, revision, analysis phase, start time, ready-to-use
+# kubectl selectors for the new/canary vs old/stable pods, and generic verdict
+# calibration ("use these directly", "fail only if the canary is materially
+# worse than stable", "end with a verdict"). So the `query` below only needs
+# the investigation *specific to this service* -- do not restate the rollout
+# facts or the pass/fail rules. See the README "Writing a good query" section.
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata:
@@ -15,10 +17,15 @@ metadata:
 spec:
   metrics:
     - name: holmesgpt-check
+      count: 1
       provider:
         plugin:
           strelok89/argorollout-holmesgpt-healthcheck:
-            query: "Is this deployment healthy? Check pod status, restarts, and error logs from the last 10 minutes."
+            query: |
+              Compare the new/canary pods against the old/stable pods to decide whether the new version introduced a regression:
+              1. Fetch and compare their logs for new errors, warnings, panics, or unexpected behaviour that appear only in the canary.
+              2. Fetch Kubernetes events for the canary pods, the canary ReplicaSet, and the Rollout, and look for restarts, OOMKills, failed probes, or scheduling issues.
+              3. If metrics/logging toolsets are connected (Prometheus, Datadog, Coralogix, etc.), compare error rate, latency, and resource usage of the canary versus the stable pods.
             timeout: 300
             mode: monitor
             pollIntervalSeconds: 5
