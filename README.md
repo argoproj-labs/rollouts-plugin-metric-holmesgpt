@@ -25,13 +25,19 @@ same way any other out-of-tree metric plugin is.
      - **ready-to-use `kubectl` label selectors for the new/canary vs
        old/stable pods** — the app's own selector plus the
        `rollouts-pod-template-hash` clause, so Holmes can pull and compare
-       new vs old pod logs/events directly.
+       new vs old pod logs/events directly;
+     - **generic verdict calibration** — "use the details above directly,
+       don't re-derive them", "fail only if the canary is materially worse
+       than stable (a warming-up pod or one-off restart is not a failure)",
+       and "end with a clear verdict + evidence". (The "materially worse"
+       rule is omitted for dry-run checks, which don't gate.)
 
    All of this is derived entirely from the `AnalysisRun`'s own owner
    reference, labels, and annotations — the same ones argo-rollouts always
    sets when it creates an AnalysisRun for a Rollout — so **no extra RBAC and
-   no `AnalysisTemplate` args are required**; your `query` only needs to state
-   the actual question.
+   no `AnalysisTemplate` args are required**. Because the framing and facts
+   are injected for you, your `query` only needs the investigation *specific
+   to your service* (see [Writing a good query](#writing-a-good-query)).
 2. `Resume()` polls the HealthCheck's `.status.phase`/`.status.result` every
    `pollIntervalSeconds` (default 5s) until it reaches `Completed` or
    `Failed`, or exceeds its configured timeout.
@@ -124,6 +130,50 @@ Set under `spec.metrics[].provider.plugin["strelok89/argorollout-holmesgpt-healt
 | `model`               | string | -         | Override LLM model for this check (`HealthCheck.spec.model`)        |
 | `destinations`        | list   | -         | Alert destinations, only used when `mode: alert`                    |
 | `pollIntervalSeconds` | int    | `5`       | How often `Resume()` re-checks the HealthCheck's status              |
+
+## Writing a good query
+
+The plugin already injects, in front of every query, all the *generic* framing
+a canary check needs — rollout identity, phase, start time, the exact new/old
+pod selectors, and verdict calibration (see [How it works](#how-it-works)). So
+your `query` should contain **only what's specific to your service**, and
+should **not** repeat any of the injected boilerplate.
+
+**Don't** restate what's already injected:
+
+```yaml
+# ❌ redundant — all of this is injected already
+query: |
+  You are checking rollout my-app. Find the canary and stable pods.
+  The selectors are provided above; use them and don't re-derive them.
+  Fail only if the canary is materially worse than stable; ignore
+  transient startup noise. Report a verdict.
+```
+
+**Do** state just the investigation specific to your service:
+
+```yaml
+# ✅ only the service-specific part
+query: |
+  Compare the new/canary pods against the old/stable pods to decide whether
+  the new version introduced a regression:
+  1. Compare their logs for new errors, panics, or unexpected behaviour.
+  2. Check Kubernetes events for restarts, OOMKills, or failed probes.
+  3. If Prometheus/Datadog is connected, compare error rate and latency
+     of the canary vs the stable pods.
+```
+
+Tips:
+
+- **Reference the injected selectors** ("the new/canary and old/stable pods")
+  instead of telling Holmes to discover pods — it wastes tool calls and time.
+- **Keep it focused.** Every extra step is more tool calls, a longer run, and
+  a higher chance of hitting `timeout`. A leaner query is faster and cheaper.
+- **Only add service-specific knowledge Holmes can't infer** — e.g. "the
+  source repo is github.com/acme/foo", "healthy means the `/readyz` endpoint
+  returns 200", "ignore the known-noisy `reconcile skipped` warning".
+- The full example is in
+  [`examples/analysistemplate.yaml`](examples/analysistemplate.yaml).
 
 ## Development
 
