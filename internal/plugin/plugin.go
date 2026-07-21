@@ -63,7 +63,13 @@ var rolloutGVK = v1alpha1.SchemeGroupVersion.WithKind("Rollout")
 // incompleteVerdictRe matches rationale text that reads like a mid-investigation
 // status update rather than a completed analysis (e.g. a stale "preliminary"
 // message that never got overwritten with the model's final reasoning).
-var incompleteVerdictRe = regexp.MustCompile(`(?i)now checking|will check|still investigating|preliminary:`)
+// Deliberately narrow: broader phrases like "will check"/"still investigating"
+// are plausible things to say about an unreachable data source *within* a
+// completed, genuine FAIL rationale (the AnalysisTemplate's query explicitly
+// asks the model to call out unreachable sources), and would cause a false
+// downgrade of a real failure. Only match phrasing that's essentially never
+// used except as a truncated, in-progress status line.
+var incompleteVerdictRe = regexp.MustCompile(`(?i)now checking|preliminary:`)
 
 var _ rpc.MetricProviderPlugin = &RpcPlugin{}
 
@@ -209,7 +215,12 @@ func (p *RpcPlugin) Resume(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric, me
 				// (e.g. "preliminary... now checking logs and metrics"), not a
 				// completed analysis. Trusting this as a real FAIL risks
 				// triggering a rollback off a truncated/hallucinated verdict.
-				measurement.Phase = v1alpha1.AnalysisPhaseError
+				// Use Inconclusive rather than Error: Error counts toward
+				// consecutiveErrorLimit (default 4) and can still auto-abort the
+				// rollout on repeated occurrences, bypassing the count/failureLimit
+				// quorum entirely. Inconclusive instead pauses the rollout for a
+				// human to look, which is what an ambiguous verdict warrants.
+				measurement.Phase = v1alpha1.AnalysisPhaseInconclusive
 				measurement.Message = "HealthCheck returned an incomplete-looking verdict, treating as inconclusive: " + status.Rationale
 			} else {
 				measurement.Phase = v1alpha1.AnalysisPhaseFailed
