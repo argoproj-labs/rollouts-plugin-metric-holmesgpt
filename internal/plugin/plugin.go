@@ -60,6 +60,11 @@ const (
 var analysisRunGVK = v1alpha1.SchemeGroupVersion.WithKind("AnalysisRun")
 var rolloutGVK = v1alpha1.SchemeGroupVersion.WithKind("Rollout")
 
+// incompleteVerdictRe matches rationale text that reads like a mid-investigation
+// status update rather than a completed analysis (e.g. a stale "preliminary"
+// message that never got overwritten with the model's final reasoning).
+var incompleteVerdictRe = regexp.MustCompile(`(?i)now checking|will check|still investigating|preliminary:`)
+
 var _ rpc.MetricProviderPlugin = &RpcPlugin{}
 
 // RpcPlugin is the server-side implementation of the metric provider plugin.
@@ -199,7 +204,16 @@ func (p *RpcPlugin) Resume(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric, me
 		case healthcheck.ResultPass:
 			measurement.Phase = v1alpha1.AnalysisPhaseSuccessful
 		case healthcheck.ResultFail:
-			measurement.Phase = v1alpha1.AnalysisPhaseFailed
+			if incompleteVerdictRe.MatchString(status.Rationale) {
+				// The rationale reads like a mid-investigation status update
+				// (e.g. "preliminary... now checking logs and metrics"), not a
+				// completed analysis. Trusting this as a real FAIL risks
+				// triggering a rollback off a truncated/hallucinated verdict.
+				measurement.Phase = v1alpha1.AnalysisPhaseError
+				measurement.Message = "HealthCheck returned an incomplete-looking verdict, treating as inconclusive: " + status.Rationale
+			} else {
+				measurement.Phase = v1alpha1.AnalysisPhaseFailed
+			}
 		default:
 			measurement.Phase = v1alpha1.AnalysisPhaseError
 		}
