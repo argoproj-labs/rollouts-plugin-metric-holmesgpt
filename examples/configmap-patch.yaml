@@ -13,5 +13,5 @@ metadata:
   namespace: argo-rollouts
 data:
   metricProviderPlugins: |-
-    - name: "strelok89/argorollout-holmesgpt-healthcheck"
+    - name: "argoproj-labs/rollouts-plugin-metric-holmesgpt"
       location: "file://./holmesgpt-metric-plugin"

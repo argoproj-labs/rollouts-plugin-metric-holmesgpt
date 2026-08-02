@@ -54,7 +54,7 @@ type Destination struct {
 }
 
 // Config is the plugin's user-facing configuration, parsed from
-// metric.Provider.Plugin["strelok89/argorollout-holmesgpt-healthcheck"].
+// metric.Provider.Plugin["argoproj-labs/rollouts-plugin-metric-holmesgpt"].
 type Config struct {
 	// Query is the natural language health question passed to HealthCheck spec.query. Required.
 	Query string `json:"query"`

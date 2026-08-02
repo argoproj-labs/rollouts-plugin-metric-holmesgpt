@@ -1,4 +1,4 @@
-module github.com/strelok89/argo-rollout-canary-gate-AI-agent
+module github.com/argoproj-labs/rollouts-plugin-metric-holmesgpt
 
 go 1.26
 
