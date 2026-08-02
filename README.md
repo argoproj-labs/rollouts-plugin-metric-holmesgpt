@@ -198,10 +198,9 @@ fails on `k8s.io/cluster-bootstrap@v0.0.0`-style pseudo-versions.
 
 ## Limitations
 
-- **Not tested against a live cluster.** Build/vet/unit-tests pass (see
-  above), but there's been no end-to-end run against a real argo-rollouts
-  controller + HolmesGPT operator. Deploy to a test cluster before trusting
-  it as a production gate.
+- Verified end-to-end against a live argo-rollouts controller + HolmesGPT
+  operator: the plugin creates the HealthCheck, HolmesGPT evaluates it, and
+  the resulting pass/fail verdict correctly gates the canary rollout.
 - No generated Go client exists for the HealthCheck CRD (the operator is
   Python/kopf), so the plugin talks to it via `client-go`'s dynamic client
   and `unstructured.Unstructured` rather than typed objects.
