@@ -58,7 +58,10 @@ same way any other out-of-tree metric plugin is.
 
 ## Installing
 
-### 1. Build the plugin binary
+### 1. Get the plugin binary
+
+Download a prebuilt binary from the [releases page](https://github.com/argoproj-labs/rollouts-plugin-metric-holmesgpt/releases),
+or build it yourself:
 
 ```bash
 make build-linux-amd64   # -> dist/holmesgpt-metric-plugin-linux-amd64
