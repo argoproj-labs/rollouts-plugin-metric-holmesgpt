@@ -32,13 +32,13 @@ import (
 	pluginTypes "github.com/argoproj/argo-rollouts/utils/plugin/types"
 	timeutil "github.com/argoproj/argo-rollouts/utils/time"
 
-	"github.com/strelok89/argo-rollout-canary-gate-AI-agent/internal/healthcheck"
+	"github.com/argoproj-labs/rollouts-plugin-metric-holmesgpt/internal/healthcheck"
 )
 
 // ProviderType is both this plugin's Type() and the key under which its
 // config is looked up in metric.Provider.Plugin. It must match the "name"
 // used to register the plugin in the argo-rollouts-config configmap.
-const ProviderType = "strelok89/argorollout-holmesgpt-healthcheck"
+const ProviderType = "argoproj-labs/rollouts-plugin-metric-holmesgpt"
 
 const (
 	// AnalysisRunUIDLabelKey labels each HealthCheck with the owning AnalysisRun's UID,

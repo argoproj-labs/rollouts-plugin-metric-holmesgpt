@@ -18,7 +18,7 @@ import (
 
 	"github.com/argoproj/argo-rollouts/pkg/apis/rollouts/v1alpha1"
 
-	"github.com/strelok89/argo-rollout-canary-gate-AI-agent/internal/healthcheck"
+	"github.com/argoproj-labs/rollouts-plugin-metric-holmesgpt/internal/healthcheck"
 )
 
 func newTestPlugin(t *testing.T, objs ...runtime.Object) *RpcPlugin {

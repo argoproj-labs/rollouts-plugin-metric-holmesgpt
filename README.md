@@ -1,4 +1,4 @@
-# argo-rollout-canary-gate-AI-agent
+# rollouts-plugin-metric-holmesgpt
 
 An [Argo Rollouts metric provider plugin](https://argo-rollouts.readthedocs.io/en/stable/analysis/plugins/)
 that gates canary/blue-green analysis on a [HolmesGPT](https://holmesgpt.dev)
@@ -70,7 +70,7 @@ make image
 
 Add an init container to the `argo-rollouts` controller Deployment that
 copies the binary onto a volume shared with the main container, at
-`plugin-bin/strelok89/argorollout-holmesgpt-healthcheck` relative to the
+`plugin-bin/argoproj-labs/rollouts-plugin-metric-holmesgpt` relative to the
 controller's working directory (argo-rollouts resolves the plugin's install
 path from its configmap `name`, not from the `location` field — see
 [plugins.md](https://github.com/argoproj/argo-rollouts/blob/master/docs/analysis/plugins.md)):
@@ -83,15 +83,15 @@ spec:
       initContainers:
         - name: holmesgpt-plugin-init
           image: <your-registry>/holmesgpt-argo-rollouts-metric-plugin:latest
-          command: ["cp", "/holmesgpt-metric-plugin", "/plugin-bin/strelok89/argorollout-holmesgpt-healthcheck"]
+          command: ["cp", "/holmesgpt-metric-plugin", "/plugin-bin/argoproj-labs/rollouts-plugin-metric-holmesgpt"]
           volumeMounts:
             - name: plugin-bin
-              mountPath: /plugin-bin/strelok89
+              mountPath: /plugin-bin/argoproj-labs
       containers:
         - name: argo-rollouts
           volumeMounts:
             - name: plugin-bin
-              mountPath: /plugin-bin/strelok89
+              mountPath: /plugin-bin/argoproj-labs
       volumes:
         - name: plugin-bin
           emptyDir: {}
@@ -119,7 +119,7 @@ a full canary step wired up to a HolmesGPT gate.
 
 ## Config reference
 
-Set under `spec.metrics[].provider.plugin["strelok89/argorollout-holmesgpt-healthcheck"]`:
+Set under `spec.metrics[].provider.plugin["argoproj-labs/rollouts-plugin-metric-holmesgpt"]`:
 
 | Field                 | Type   | Default   | Description                                                        |
 |-----------------------|--------|-----------|----------------------------------------------------------------------|

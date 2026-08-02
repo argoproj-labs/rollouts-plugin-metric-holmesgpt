@@ -20,7 +20,7 @@ spec:
       count: 1
       provider:
         plugin:
-          strelok89/argorollout-holmesgpt-healthcheck:
+          argoproj-labs/rollouts-plugin-metric-holmesgpt:
             query: |
               Compare the new/canary pods against the old/stable pods to decide whether the new version introduced a regression:
               1. Fetch and compare their logs for new errors, warnings, panics, or unexpected behaviour that appear only in the canary.

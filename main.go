@@ -6,7 +6,7 @@ import (
 
 	"github.com/argoproj/argo-rollouts/metricproviders/plugin/rpc"
 
-	"github.com/strelok89/argo-rollout-canary-gate-AI-agent/internal/plugin"
+	"github.com/argoproj-labs/rollouts-plugin-metric-holmesgpt/internal/plugin"
 )
 
 // handshakeConfig must match the one argo-rollouts' controller expects for
