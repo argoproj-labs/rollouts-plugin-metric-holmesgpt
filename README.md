@@ -72,10 +72,9 @@ make image
 ### 2. Mount the binary into the rollouts-controller pod
 
 Add an init container to the `argo-rollouts` controller Deployment that
-copies the binary onto a volume shared with the main container, at
-`plugin-bin/argoproj-labs/rollouts-plugin-metric-holmesgpt` relative to the
-controller's working directory (argo-rollouts resolves the plugin's install
-path from its configmap `name`, not from the `location` field — see
+copies the binary to `/plugins`, a volume shared with the main container.
+At startup the controller copies it from the configmap's `location` to
+`plugin-bin/<plugin name>` and runs it from there (see
 [plugins.md](https://github.com/argoproj/argo-rollouts/blob/master/docs/analysis/plugins.md)):
 
 ```yaml
@@ -85,18 +84,18 @@ spec:
     spec:
       initContainers:
         - name: holmesgpt-plugin-init
-          image: <your-registry>/holmesgpt-argo-rollouts-metric-plugin:latest
-          command: ["cp", "/holmesgpt-metric-plugin", "/plugin-bin/argoproj-labs/rollouts-plugin-metric-holmesgpt"]
+          image: ghcr.io/argoproj-labs/rollouts-plugin-metric-holmesgpt:v0.1.0
+          command: ["cp", "/holmesgpt-metric-plugin", "/plugins/holmesgpt-metric-plugin"]
           volumeMounts:
-            - name: plugin-bin
-              mountPath: /plugin-bin/argoproj-labs
+            - name: plugins
+              mountPath: /plugins
       containers:
         - name: argo-rollouts
           volumeMounts:
-            - name: plugin-bin
-              mountPath: /plugin-bin/argoproj-labs
+            - name: plugins
+              mountPath: /plugins
       volumes:
-        - name: plugin-bin
+        - name: plugins
           emptyDir: {}
 ```
 
