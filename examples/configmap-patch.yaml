@@ -3,8 +3,8 @@
 # -- do not replace the whole configmap if it already has other content.
 #
 # "location" assumes the binary was copied onto a shared volume at
-# /plugins/holmesgpt-metric-plugin by an init container built from this
-# repo's Dockerfile (see README.md "Installing" section). Swap it for an
+# /plugins/holmesgpt-metric-plugin by an init container running this
+# repo's image (see README.md "Installing" section). Swap it for an
 # https:// URL if you publish the binary as a release asset instead.
 apiVersion: v1
 kind: ConfigMap
@@ -14,4 +14,4 @@ metadata:
 data:
   metricProviderPlugins: |-
     - name: "argoproj-labs/rollouts-plugin-metric-holmesgpt"
-      location: "file://./holmesgpt-metric-plugin"
+      location: "file:///plugins/holmesgpt-metric-plugin"
