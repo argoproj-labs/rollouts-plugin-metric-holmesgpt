@@ -46,8 +46,8 @@ same way any other out-of-tree metric plugin is.
    `Error`) — same approach as argo-rollouts' built-in `Job` provider, just
    targeting the `HealthCheck` CRD instead of a `batchv1.Job`. No
    `successCondition`/`failureCondition` needed in the `AnalysisTemplate`.
-4. `GarbageCollect()` prunes old HealthChecks for a given `AnalysisRun`
-   beyond the configured history limit.
+4. `GarbageCollect()` prunes old HealthChecks of each metric in an
+   `AnalysisRun` beyond that metric's history limit.
 
 ## Prerequisites
 

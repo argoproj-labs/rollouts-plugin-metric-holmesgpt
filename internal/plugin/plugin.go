@@ -20,6 +20,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/clientcmd"
@@ -127,10 +128,7 @@ func (p *RpcPlugin) Run(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric) v1alp
 	}
 	cfg.Query = rolloutAnalysisContext(run, metric) + cfg.Query
 
-	namespace := cfg.Namespace
-	if namespace == "" {
-		namespace = run.Namespace
-	}
+	namespace := healthCheckNamespace(run, cfg)
 	name := newHealthCheckName(run, metric)
 
 	objLabels := map[string]string{AnalysisRunUIDLabelKey: string(run.UID)}
@@ -284,16 +282,29 @@ func (p *RpcPlugin) Terminate(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric,
 	return measurement
 }
 
-// GarbageCollect deletes old HealthChecks belonging to this AnalysisRun beyond the given limit.
+// GarbageCollect deletes the oldest HealthChecks of this AnalysisRun metric beyond the given limit.
+// It only looks in the namespace Run created them in, so a namespaced Role is enough.
 func (p *RpcPlugin) GarbageCollect(run *v1alpha1.AnalysisRun, metric v1alpha1.Metric, limit int) pluginTypes.RpcError {
+	cfg, err := parseConfig(metric)
+	if err != nil {
+		return pluginTypes.RpcError{ErrorString: err.Error()}
+	}
+	namespace := healthCheckNamespace(run, cfg)
+
 	selector := labels.SelectorFromSet(labels.Set{AnalysisRunUIDLabelKey: string(run.UID)}).String()
-	list, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace(metav1.NamespaceAll).
+	list, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace(namespace).
 		List(context.Background(), metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return pluginTypes.RpcError{ErrorString: err.Error()}
 	}
 
-	items := list.Items
+	// The controller collects one metric at a time, each with its own limit.
+	var items []unstructured.Unstructured
+	for _, item := range list.Items {
+		if item.GetAnnotations()[AnalysisRunMetricAnnotationKey] == metric.Name {
+			items = append(items, item)
+		}
+	}
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].GetCreationTimestamp().Time.Before(items[j].GetCreationTimestamp().Time)
 	})
@@ -317,6 +328,14 @@ func (p *RpcPlugin) deleteHealthCheck(namespace, name string) error {
 		return err
 	}
 	return nil
+}
+
+// healthCheckNamespace returns the namespace HealthChecks are created in for this config.
+func healthCheckNamespace(run *v1alpha1.AnalysisRun, cfg healthcheck.Config) string {
+	if cfg.Namespace != "" {
+		return cfg.Namespace
+	}
+	return run.Namespace
 }
 
 func parseConfig(metric v1alpha1.Metric) (healthcheck.Config, error) {

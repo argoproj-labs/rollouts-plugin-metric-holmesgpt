@@ -9,12 +9,14 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/argoproj/argo-rollouts/pkg/apis/rollouts/v1alpha1"
 
@@ -262,25 +264,86 @@ func TestResume_TimeoutSafetyValve(t *testing.T) {
 	assert.NotNil(t, result.FinishedAt)
 }
 
+func withMetric(obj *unstructured.Unstructured, metricName string) *unstructured.Unstructured {
+	obj.SetAnnotations(map[string]string{AnalysisRunMetricAnnotationKey: metricName})
+	return obj
+}
+
+func healthCheckNames(t *testing.T, p *RpcPlugin, namespace string) []string {
+	t.Helper()
+	list, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace(namespace).List(context.Background(), metav1.ListOptions{})
+	require.NoError(t, err)
+	names := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		names = append(names, item.GetName())
+	}
+	return names
+}
+
 func TestGarbageCollect_RespectsLimit(t *testing.T) {
 	run := testRun("my-run", "default", types.UID("uid-1"))
 	metric := testMetric(t, "holmesgpt-check", `{"query":"is it healthy?"}`)
 
 	base := time.Now().Add(-1 * time.Hour)
-	objs := []runtime.Object{
-		newHealthCheckObject("hc-1", "default", run.UID, "Completed", "pass", base),
-		newHealthCheckObject("hc-2", "default", run.UID, "Completed", "pass", base.Add(1*time.Minute)),
-		newHealthCheckObject("hc-3", "default", run.UID, "Completed", "pass", base.Add(2*time.Minute)),
-	}
-	p := newTestPlugin(t, objs...)
+	p := newTestPlugin(t,
+		withMetric(newHealthCheckObject("hc-1", "default", run.UID, "Completed", "pass", base), metric.Name),
+		withMetric(newHealthCheckObject("hc-2", "default", run.UID, "Completed", "pass", base.Add(1*time.Minute)), metric.Name),
+		withMetric(newHealthCheckObject("hc-3", "default", run.UID, "Completed", "pass", base.Add(2*time.Minute)), metric.Name),
+	)
 
 	rpcErr := p.GarbageCollect(run, metric, 1)
 	require.False(t, rpcErr.HasError())
+	assert.Equal(t, []string{"hc-3"}, healthCheckNames(t, p, "default"))
+}
 
-	list, err := p.dynamicClient.Resource(healthcheck.GroupVersionResource).Namespace("default").List(context.Background(), metav1.ListOptions{})
-	require.NoError(t, err)
-	require.Len(t, list.Items, 1)
-	assert.Equal(t, "hc-3", list.Items[0].GetName())
+func TestGarbageCollect_KeepsOtherMetrics(t *testing.T) {
+	run := testRun("my-run", "default", types.UID("uid-1"))
+	metric := testMetric(t, "fast-check", `{"query":"is it healthy?"}`)
+
+	// The slow check is older than both fast checks and still running.
+	base := time.Now().Add(-1 * time.Hour)
+	p := newTestPlugin(t,
+		withMetric(newHealthCheckObject("slow-1", "default", run.UID, "Running", "", base), "slow-check"),
+		withMetric(newHealthCheckObject("fast-1", "default", run.UID, "Completed", "pass", base.Add(1*time.Minute)), metric.Name),
+		withMetric(newHealthCheckObject("fast-2", "default", run.UID, "Completed", "pass", base.Add(2*time.Minute)), metric.Name),
+	)
+
+	rpcErr := p.GarbageCollect(run, metric, 1)
+	require.False(t, rpcErr.HasError())
+	assert.ElementsMatch(t, []string{"slow-1", "fast-2"}, healthCheckNames(t, p, "default"))
+}
+
+func TestGarbageCollect_ListsOnlyTheHealthCheckNamespace(t *testing.T) {
+	tests := []struct {
+		name, config, namespace string
+	}{
+		{"analysisrun namespace by default", `{"query":"is it healthy?"}`, "default"},
+		{"namespace from the config", `{"query":"is it healthy?","namespace":"holmes"}`, "holmes"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := testRun("my-run", "default", types.UID("uid-1"))
+			metric := testMetric(t, "holmesgpt-check", tt.config)
+
+			base := time.Now().Add(-1 * time.Hour)
+			p := newTestPlugin(t,
+				withMetric(newHealthCheckObject("hc-1", tt.namespace, run.UID, "Completed", "pass", base), metric.Name),
+				withMetric(newHealthCheckObject("hc-2", tt.namespace, run.UID, "Completed", "pass", base.Add(1*time.Minute)), metric.Name),
+			)
+			// Behave like a namespaced Role: refuse lists outside tt.namespace.
+			p.dynamicClient.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "healthchecks", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if action.GetNamespace() != tt.namespace {
+					return true, nil, k8serrors.NewForbidden(healthcheck.GroupVersionResource.GroupResource(), "", nil)
+				}
+				return false, nil, nil
+			})
+
+			rpcErr := p.GarbageCollect(run, metric, 1)
+			require.False(t, rpcErr.HasError(), rpcErr.ErrorString)
+			assert.Equal(t, []string{"hc-2"}, healthCheckNames(t, p, tt.namespace))
+		})
+	}
 }
 
 func TestNewHealthCheckName_TruncatesToDNSLimit(t *testing.T) {
